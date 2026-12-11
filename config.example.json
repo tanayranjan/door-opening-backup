@@ -1,0 +1,10 @@
+{
+  "latch_contact_tool": [-0.0245, -0.0003, 0.015],
+  "door_contact_tool": [0.0245, -0.0003, 0.015],
+  "entry_clearance_m": 0.16,
+  "max_cartesian_step_m": 0.002,
+  "contact_speed_m_s": 0.005,
+  "max_force_n": 15.0,
+  "max_door_angle_rad": 1.8325957145940461,
+  "retained_dwell_s": 1.0
+}

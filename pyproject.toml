@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "door-opening-backup"
+version = "0.1.0"
+description = "Marker-free RGB-D perception and model-based TOMRA door opening"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.21", "opencv-contrib-python-headless>=4.5"]
+
+[project.optional-dependencies]
+test = ["pytest>=6"]
+serial = ["pyserial>=3.5"]
+markers = []
+
+[tool.setuptools.package-data]
+door_opening_backup = ["preview.html"]
+
+[project.scripts]
+door-backup = "door_opening_backup.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["door_opening_backup*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I"]
