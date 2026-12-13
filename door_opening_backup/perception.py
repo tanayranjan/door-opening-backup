@@ -46,10 +46,14 @@ class DoorDetector:
         min_depth=0.45,
         max_depth=3.0,
         seed=42,
+        boundary_hulls=False,
+        plane_offset_m=0.,
     ):
         self.model, self.roi = model, roi
         self.plane_threshold, self.rectangle_threshold = plane_threshold, rectangle_threshold
         self.min_depth, self.max_depth, self.seed = min_depth, max_depth, seed
+        self.boundary_hulls = boundary_hulls
+        self.plane_offset_m = plane_offset_m
 
     def candidates(self, frame, mask=None):
         gray = cv2.cvtColor(frame["color"], cv2.COLOR_RGB2GRAY)
@@ -71,7 +75,12 @@ class DoorDetector:
         for contour in contours:
             if cv2.contourArea(contour) < 0.02 * w * h:
                 continue
-            poly = cv2.approxPolyDP(contour, 0.015 * cv2.arcLength(contour, True), True)
+            # Optional proposal for panels with inset openings/handle notches.
+            # This changes proposals only: metric rectangle/depth gates still apply.
+            if self.boundary_hulls:
+                contour = cv2.convexHull(contour)
+            epsilon = .025 if self.boundary_hulls else .015
+            poly = cv2.approxPolyDP(contour, epsilon * cv2.arcLength(contour, True), True)
             if len(poly) != 4 or not cv2.isContourConvex(poly):
                 continue
             uv = poly[:, 0].astype(float)
@@ -136,6 +145,12 @@ class DoorDetector:
         _, _, vt = np.linalg.svd(cloud - center, full_matrices=False)
         normal = vt[-1]
         residual = float(np.sqrt(np.mean(((cloud - center) @ normal) ** 2)))
+        if self.plane_offset_m:
+            # A calibrated reference boundary can sit behind the dominant panel
+            # surface (e.g. the cabinet frame around a protruding closed door).
+            if normal @ -center < 0:
+                normal = -normal
+            center = center+normal*self.plane_offset_m
         ray = rays(uv, frame)
         denominator = ray @ normal
         if np.any(np.abs(denominator) < 0.1):

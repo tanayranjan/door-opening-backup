@@ -159,6 +159,37 @@ class UnscrewingStore(AnnotationStore):
         return dict(cycles=summaries, unassigned_event_frames=sorted(unassigned),
                     note="Human phase/interval labels, not measured nut angle or proof of socket engagement")
 
+    def remove_turn(self, episode, cycle, revision):
+        """Remove a mistaken turn while retaining clear-nut selections and other labels."""
+        if (type(episode) is not int or episode not in self.recording.episodes
+                or (cycle is not None and (type(cycle) is not int or cycle < 1))):
+            raise ValueError("invalid episode/turn")
+        with self.lock:
+            self._check_revision(revision)
+            changed = {}
+            for key, saved in self.data["frames"].items():
+                if self.recording.rows[key]["episode_index"] != episode or saved["cycle_id"] != cycle:
+                    continue
+                if (saved["phase"] != "engaged_ccw_turn"
+                        and not any(e in ("ccw_start", "ccw_stop") for e in saved["events"])):
+                    continue
+                label = copy.deepcopy(saved)
+                label["events"] = [e for e in label["events"] if e not in ("ccw_start", "ccw_stop")]
+                if label["phase"] == "engaged_ccw_turn":
+                    label.update(phase="unlabelled", engagement="unknown", phase_source="manual")
+                if not label["events"] and label["phase"] == "unlabelled":
+                    label["cycle_id"] = None
+                    label["reviewed"] = bool(label["detection_frame"] or label["notes"]
+                                              or label["nut_visibility"] != "unknown")
+                self.validate_label(key, label)
+                changed[key] = label
+            if not changed:
+                raise ValueError("turn not found")
+            self.data["frames"].update(changed)
+            self.data["revision"] += 1
+            atomic_json(self.path, self.data)
+            return dict(revision=self.data["revision"])
+
     def export(self):
         # Hold the store lock so copied labels, cycles and detection selection
         # belong to exactly the same revision even if another tab tries to save.

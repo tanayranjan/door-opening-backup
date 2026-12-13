@@ -1,4 +1,4 @@
-"""Browse unscrewing recordings and label attached CCW turns, resets and clear nut frames.
+"""Mark clear nut frames and the start/stop of attached anticlockwise turns.
 
 No drawing, detector training, robot connection or automatic browser launch.
 """
@@ -15,12 +15,12 @@ from .unscrewing_dataset import EVENTS, PHASES, VISIBILITY, ENGAGEMENT, Unscrewi
 class UnscrewingApp(AnnotationApp):
     # Reuse only the read-only RGB/depth/metadata viewer and HTTP infrastructure.
     page_name = "annotate_unscrewing.html"
-    allowed_actions = {"/api/save", "/api/split", "/api/export", "/api/turn-range"}
+    allowed_actions = {"/api/save", "/api/split", "/api/export", "/api/turn-range", "/api/remove-turn"}
 
     def __init__(self, recording, output):
         self.recording = Recording(recording)
         self.store = UnscrewingStore(self.recording, output)
-        self.extra_actions = {"/api/turn-range": self.turn_range}
+        self.extra_actions = {"/api/turn-range": self.turn_range, "/api/remove-turn": self.remove_turn}
 
     def index(self):
         with self.store.lock:
@@ -37,6 +37,9 @@ class UnscrewingApp(AnnotationApp):
     def turn_range(self, payload):
         return self.store.label_turn_range(payload["episode"], payload["start"], payload["stop"],
                                            payload["cycle"], payload["revision"])
+
+    def remove_turn(self, payload):
+        return self.store.remove_turn(payload["episode"], payload["cycle"], payload["revision"])
 
 
 def main(argv=None):
@@ -58,7 +61,7 @@ def main(argv=None):
     with ThreadingHTTPServer(("127.0.0.1", args.port), handler_for(app)) as server:
         print(f"Open http://127.0.0.1:{server.server_port}", flush=True)
         print(f"Autosaved labels: {app.store.path}", flush=True)
-        print("No boxes needed. Cycle numbers restart independently within each episode.", flush=True)
+        print("No drawing: mark clear nut frames and anticlockwise start/stop. Turn numbers are automatic.", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

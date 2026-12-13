@@ -33,6 +33,7 @@ This writes:
 - `motion.json`: observation joints, vertical-jaw orientation, approach and limits.
 - `sensor.json`: camera mount/roll and configurable RGB-D noise.
 - `tool_geometry.json`: the actual selected finger collision proxy and nominal IK check.
+- `machine_alignment.json`: optional wide-view machine registration configuration.
 
 The generated pose has the fingers stacked vertically (within 5 degrees using
 the actual fingertip geometry). The **right finger is the ground-side finger**
@@ -49,6 +50,10 @@ Observation IK and nominal contact IK were checked, and a headless arm move to
 the observation pose succeeded with contact monitoring enabled. This does not
 certify the full approach path or a successful latch release. The nominal setup
 assumes the unrandomized v2 machine placement.
+
+For shifted/rotated machine placement, enable the new
+[two-view machine alignment path](MACHINE_ALIGNMENT.md). The older command below
+retains the nominal-placement workflow unless `--machine-alignment` is supplied.
 
 ## Start the renderer and controller yourself
 
@@ -101,7 +106,14 @@ The generated configuration uses `observation_mode="precontact_and_after"`:
 8. **Return to observation pose** — ENTER before moving back for visibility.
 9. Capture a fresh image and **review the post-push observation** — ENTER.
 
-Only a blank ENTER confirms. `q`, `stop` or `abort` followed by ENTER aborts.
+Only a blank ENTER executes the planned stage. You can instead enter manual
+offset increments repeatedly, such as `x=5 z=-2 rz=1`, to move the tool before
+continuing. XYZ uses millimetres and rotations use degrees, in robot-base axes.
+Each jog refreshes the images and returns to the prompt. Corrections persist
+into subsequent motion targets and are saved separately. See
+[manual offset controls](MANUAL_LATCH_OFFSETS.md) for examples and the reference frame.
+
+`q`, `stop` or `abort` followed by ENTER aborts.
 EOF/Ctrl+C aborts. The final ENTER closes the preview/window after you inspect
 the result. MuJoCo time is paused while waiting, including contact holds; this
 does not model the passage of real time during an operator pause.

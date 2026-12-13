@@ -7,79 +7,60 @@ Run this from `door-opening-backup`:
   ../team-blue/data/11Dec/screw_opening_1797003257572153249
 ```
 
-Open <http://127.0.0.1:8773> yourself. The tool shows RGB and depth images,
-frame navigation, episode selection, phase/event controls and cycle summaries.
-It does not connect to the robot. No drawing is required.
+Open <http://127.0.0.1:8773>. If the server is already running, refresh the
+browser page to load the simpler panel. Restart the server with the same command
+for the updated “Remove turn” action. Your saved annotations are reused.
 
-## Mark one turning cycle
+## Only three things to mark
 
-1. Select the episode and set **Active cycle** to 1.
-2. Find the first frame where the tool is attached to the nut and turning
-   anticlockwise. Click **CCW starts at this frame**.
-3. Find the last frame where it is still attached and turning. Click
-   **CCW stops at this frame**.
-4. If it stays attached and turning throughout that interval, click
-   **Label the whole turn interval**. This marks both endpoints and the frames
-   between them as reviewed, engaged and turning. Check the boundaries first.
-5. Mark the subsequent **Rotation limit**, **Start retracting**, **Fully
-   detached**, **Reset start** and **Reset stop** frames as appropriate.
-   A wrist reset happens while detached and is separate from unscrewing.
-6. Click **Next cycle +1** before marking the next attachment and turning stroke.
-   Use **Start attaching** and **Engaged** if useful, then repeat steps 2–5.
+1. **Nut clearly visible in this frame** — tick this on useful clear views.
+   No box or keypoint is needed. Untick it to remove that selection.
+2. **Anticlockwise starts here** — click on the first frame where the socket is
+   attached and turning the nut anticlockwise.
+3. **Anticlockwise stops here** — click on the last attached turning frame,
+   before the socket detaches or the wrist starts resetting.
 
-Cycle numbers are independent within each episode. Anticlockwise means viewed
-from the tool/socket toward the nut. Rotating the displayed image does not
-change this convention. The stop marker means the last turning frame; mark
-the following stationary frame as a hold if needed.
+After Start, the Start button turns grey and the panel shows the saved start
+frame and “Stop is still pending”. Navigate forward and mark Stop. The frames
+between the two endpoints are automatically labelled as attached turning.
+Then move beyond that stop and mark the next start. Turn numbers are automatic,
+independently within each episode. Pending starts survive navigation and reloads.
+A stop before its start is disabled.
 
-The interval button refuses to overwrite a different cycle, an existing reset
-or another conflicting phase. Adjust the boundaries or manually correct the
-conflicting labels first. Interval-filled labels retain `phase_source=range`;
-they represent your assessment of the interval, not automatic motion detection.
-You can also mark just the start/stop events without filling intermediate frames.
+Anticlockwise is viewed from the tool/socket toward the nut. Rotating the image
+for viewing does not change this convention. Detached wrist resets do not need
+labels in this simplified workflow; leave them outside the marked intervals.
 
-## Select useful nut images
+Use the timeline, arrow keys, Previous/Next, ±10 or a frame number to navigate.
+RGB/depth, image rotation and zoom are tucked under **View options**.
 
-On a frame where the nut is clearly visible, tick **Nut clearly visible — save
-for detection**. This also marks the frame reviewed and the nut visible. You
-do not need a cycle number or a box. Select several clear approach views if
-available; do not mark a hidden nut as visible just because the socket is there.
+## Correct a mistake
 
-These flags select images for later detector work. This tool does not train or
-run a nut detector. Unmarked frames remain unknown rather than being assumed
-visible, detached or stationary.
+Open **Marked frames / fix a mistake**. Use **Remove turn** to cancel a wrong
+start or remove a wrong start/stop pair, then mark the correct boundaries again.
+Clear nut selections, notes and unrelated older labels are retained.
+Click a clear-nut frame in that list to return to it and untick its checkbox.
 
-## Save, resume and export
+Older annotations still load. Extra phase/reset labels remain stored even though
+this simpler panel no longer asks you to enter them. Conflicting old phase/event
+labels are not silently overwritten as new turning intervals.
 
-Edits autosave to:
+## Save and export
+
+Changes save immediately to:
 
 ```text
 output/unscrewing-review/screw_opening_1797003257572153249/annotations.json
 ```
 
-Wait for the saved status before closing. Run the same command to resume.
-Use a different `--output` folder for a separate annotation project; do not
-reuse the latch annotation folder.
+Wait for **Saved** before closing. Run the same command to resume. The original
+recording remains unchanged.
 
-Click **Export reviewed unscrewing dataset** when ready. Each export creates a new
-timestamped folder containing:
+Click **Export dataset** when ready. Each export creates a timestamped folder
+containing reviewed RGB/depth NPZ frames, labels, `cycles.json`, selected clear
+nut frames, and recorded robot trajectory/motion readbacks. Incomplete boundaries
+are reported in `cycles.json`; finish pending stops for a complete evaluation set.
 
-- Reviewed RGB/depth frames as NPZ files and their labels in `manifest.json`.
-- `annotations.json`, a snapshot of the annotation project.
-- `cycles.json`, grouped events, turning boundaries and missing-boundary warnings.
-- `nut_detection_frames.json`, your selected clear nut images.
-- `robot_trajectory.jsonl` and `motion_readbacks.jsonl`, recorded poses and raw
-  motion/state readbacks for all source frames, including unreviewed ones.
-
-The original recording remains unchanged. Exporting is also available without
-opening the panel:
-
-```bash
-.venv-physics/bin/python -m door_opening_backup.annotate_unscrewing export \
-  ../team-blue/data/11Dec/screw_opening_1797003257572153249
-```
-
-Use the images to judge engagement and turning. Recorded robot rotation alone
-does not prove that the nut rotated, and the recorded TCP is not automatically
-the socket contact point. Frame markers have the recording's time resolution;
-they do not provide more precise contact timing or camera calibration.
+The clear-nut checkbox selects examples for later detection work. This tool
+does not itself train a detector or prove the nut moved from robot rotation alone.
+Recorded contact timing has the recording's frame resolution.

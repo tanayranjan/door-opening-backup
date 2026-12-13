@@ -84,6 +84,72 @@ def prepare(world, camera, noise, output):
             reachability[name] = dict(ik=False, reason=str(error))
     atomic_json(output / "calibration.json", asdict(calibration))
     atomic_json(output / "motion.json", asdict(settings))
+    # A full-door view needs considerably more stand-off than a latch view.
+    # Do not silently substitute the close-up IK pose if that view is unreachable.
+    from .machine_alignment import MachineAlignmentSettings
+
+    nominal_door = base_machine @ model.door_transform(0)
+    center = (nominal_door @ np.r_[model.corners().mean(axis=0), 1])[:3]
+    outward = nominal_door[:3, 0]
+    distance = max(model.height*camera.fy/(camera.height*.8),
+                   model.width*camera.fx/(camera.width*.8), .6)
+    general_joints = None
+    # A straight front view may look through the robot's shoulder. Search
+    # oblique wide views too; the subsequent close latch view is perpendicular.
+    corners = model.corners() @ nominal_door[:3, :3].T + nominal_door[:3, 3]
+    samples = np.vstack((corners, (corners+np.roll(corners, 1, axis=0))/2, center))
+    for side in (0., .5, -.5, .8, -.8):
+        front = np.sqrt(max(distance**2-side**2, .5**2))
+        position = center+front*outward+side*nominal_door[:3, 1]
+        forward = (center-position)/np.linalg.norm(center-position)
+        right = np.cross(forward, up)
+        right /= np.linalg.norm(right)
+        view = transform(np.column_stack((right, np.cross(forward, right), forward)), position)
+        try:
+            joints = arm.solve_flange(view @ np.linalg.inv(flange_camera), seed=observation)
+            scratch = world.mj.MjData(world.model)
+            scratch.qpos[:] = world.data.qpos
+            scratch.qpos[world.qadr] = joints
+            world.mj.mj_forward(world.model, scratch)
+            world_view = arm.base_world() @ view
+            eye = world_view[:3, 3]
+            blocked = False
+            for sample in samples:
+                world_sample = (arm.base_world() @ np.r_[sample, 1])[:3]
+                ray = world_sample-eye
+                ray /= np.linalg.norm(ray)
+                hit = np.array([-1], dtype=np.int32)
+                world.mj.mj_ray(world.model, scratch, eye, ray,
+                               np.array([1, 1, 1, 0, 0, 0], dtype=np.uint8), 1, -1, hit)
+                if hit[0] >= 0 and world.model.body(world.model.geom_bodyid[hit[0]]).name.startswith("arm_"):
+                    blocked = True
+                    break
+            if blocked:
+                continue
+            general_joints = joints.tolist()
+            break
+        except RuntimeError:
+            pass
+    # The visible outside contour includes cabinet front_upper/front_lower,
+    # rather than stopping at the narrower closed door panel. Read that CAD
+    # reference explicitly; do not relax metric tolerances to accept a wrong size.
+    import xml.etree.ElementTree as ET
+    from .model import numbers
+
+    root = ET.parse(world.scene).getroot()
+    front_geoms = [root.find(f".//body[@name='cabinet']/geom[@name='{name}']")
+                   for name in ("front_upper", "front_lower")]
+    low = np.min([numbers(g, "pos")-numbers(g, "size") for g in front_geoms], axis=0)
+    high = np.max([numbers(g, "pos")+numbers(g, "size") for g in front_geoms], axis=0)
+    boundary = np.array([[high[0], low[1], high[2]], [high[0], high[1], high[2]],
+                         [high[0], high[1], low[2]], [high[0], low[1], low[2]]])-model.hinge
+    plane_offset = high[0]-(model.hinge[0]+model.face_x)
+    alignment = MachineAlignmentSettings(nominal_door.tolist(),
+        general_observation_joints=general_joints, reference_corners_door=boundary.tolist(),
+        reference_plane_offset_m=float(plane_offset))
+    atomic_json(output / "machine_alignment.json", asdict(alignment))
+    reachability["general_machine_view"] = dict(ik=general_joints is not None,
+        note="IK only; image detection, clearance and challenge placement coverage remain to be tested")
     atomic_json(output / "sensor.json", dict(camera=asdict(camera), noise=asdict(noise)))
     atomic_json(output / "tool_geometry.json", dict(
         geometry=geometry, nominal_contact_flange=contact_pose.tolist(), reachability=reachability,

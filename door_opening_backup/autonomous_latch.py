@@ -61,15 +61,72 @@ class LatchRunSettings:
 
 
 class AutonomousLatch:
-    """The only perception dependency is LatchPerception.observe()."""
+    """Shared latch perception, optionally preceded by RGB-D machine registration."""
 
-    def __init__(self, backend, perception, settings=None, reviewer=None):
+    def __init__(self, backend, perception, settings=None, reviewer=None, machine_alignment=None):
         self.backend, self.perception = backend, perception
         self.settings = settings or LatchRunSettings()
         self.events = []
         self.reviewer = reviewer
         self.last_frame = None
         self.last_observation = None
+        self.machine_alignment = machine_alignment
+        self.aligned_observation_pose = None
+        self.manual_offset_file = None
+
+    def manual_adjust(self, name, values):
+        allow_contact = name in {"MAKE_LOWER_FINGER_CONTACT", "PUSH_BOUNDED_PATH_FIXED_TOOL_ORIENTATION",
+                                 "PUSH_VISUALLY_CHECKED_SEGMENT", "WITHDRAW_FROM_LATCH"}
+        result = self.backend.apply_manual_offset(values, allow_latch_contact=allow_contact)
+        self.events.append(dict(kind="manual_offset", name=name, **result))
+        if self.manual_offset_file is not None:
+            atomic_json(self.manual_offset_file, self.backend.profile())
+        # Pose metadata and imagery must describe the actual, newly moved camera.
+        try:
+            self.last_frame = self.backend.rgbd()
+        except Exception as error:
+            raise RuntimeError("Offset moved, but fresh camera capture failed; aborting: "+str(error)) from error
+        self.last_observation = None
+        rejection = None
+        try:
+            self.last_observation = self.perception.observe(self.last_frame)
+        except (PerceptionError, ValueError, KeyError) as error:
+            rejection = str(error)  # Occlusion during contact is expected; never reuse an old box.
+        return dict(frame=self.last_frame, observation=self.last_observation,
+                    details=dict(**result, manual_preview_rejection=rejection,
+                        manual_preview_note="Review capture only; policy re-observes at its scheduled observation stages"))
+
+    def align_machine(self):
+        alignment, b = self.machine_alignment, self.backend
+        if (alignment.settings.general_observation_joints is None
+                and not alignment.settings.use_current_general_view):
+            raise ValueError("set general_observation_joints or explicitly use_current_general_view in machine alignment profile")
+        if alignment.settings.general_observation_joints is not None:
+            joints = alignment.settings.general_observation_joints
+            self.stage("MOVE_TO_GENERAL_MACHINE_VIEW", {"joints": joints},
+                       lambda: b.move_joints(joints))
+        # The general image is deliberately not passed to the latch detector.
+        self.last_frame, self.last_observation = b.rgbd(), None
+        calibrated = dict(self.last_frame)
+        if self.perception.calibration.T_flange_camera is not None:
+            calibrated.update(camera_mount="wrist", extrinsics=self.perception.calibration.T_flange_camera)
+        try:
+            estimate, delta, report = alignment.estimate(calibrated)
+        except (PerceptionError, ValueError) as error:
+            self.events.append(dict(kind="machine_alignment_rejected", reason=str(error)))
+            if self.reviewer is not None:
+                self.reviewer.preview.publish("Machine alignment rejected — no latch approach",
+                                              {"reason": str(error)}, self.last_frame)
+            raise
+        self.events.append(dict(kind="machine_alignment", **report))
+        self.stage("REVIEW_MACHINE_ALIGNMENT", report, lambda: None)
+        calibration, settings = alignment.register(self.perception.calibration, self.settings, delta)
+        pose = alignment.latch_view(calibrated, calibration, estimate, settings.contact_rotation_base)
+        self.stage("FACE_MACHINE_FOR_LATCH_VIEW", {"target_flange": pose.tolist(),
+                   "camera_direction": "Optical forward perpendicular to observed machine front"},
+                   lambda: b.move_observation_flange(pose))
+        self.perception.calibration, self.settings = calibration, settings
+        self.aligned_observation_pose = pose.copy()
 
     def stage(self, name, plan, execute):
         plan = dict(plan, observation_mode=self.settings.observation_mode,
@@ -77,8 +134,13 @@ class AutonomousLatch:
         self.events.append(dict(kind="stage", name=name, plan=plan))
         if self.reviewer is None:
             return execute()  # Programmatic simulation/tests; CLI supplies terminal gates.
+        adjust = None
+        if hasattr(self.backend, "apply_manual_offset"):
+            plan["manual_offsets"] = self.backend.profile()
+            plan["manual_offsets_file"] = str(self.manual_offset_file) if self.manual_offset_file else None
+            adjust = lambda values: self.manual_adjust(name, values)
         return self.reviewer.perform(name, plan, execute, frame=self.last_frame,
-                                     observation=self.last_observation)
+                                     observation=self.last_observation, adjust=adjust)
 
     def observe(self):
         self.last_frame = self.backend.rgbd()
@@ -110,11 +172,14 @@ class AutonomousLatch:
                 raise ValueError("supply the simulation contact/pivot calibration before motion")
             if s.contact_rotation_base is None or s.approach_direction_base is None:
                 raise ValueError("configure contact orientation and approach direction before motion")
-            geometry = b.validate_contact_setup(s, c)
-            self.events.append(dict(kind="contact_geometry", **geometry))
-            if s.observation_joints is not None:
+            if self.machine_alignment is not None:
+                self.align_machine()
+                c, s = self.perception.calibration, self.settings
+            elif s.observation_joints is not None:
                 self.stage("MOVE_TO_OBSERVATION_POSE", {"joints": s.observation_joints},
                            lambda: b.move_joints(s.observation_joints))
+            geometry = b.validate_contact_setup(s, c)
+            self.events.append(dict(kind="contact_geometry", **geometry))
             self.stage("SET_OPEN_JAW_GAP", {"physical_gap_mm": s.finger_gap_mm,
                                            "lower_finger": s.lower_finger},
                        lambda: b.set_gripper_gap(s.finger_gap_mm))
@@ -192,7 +257,11 @@ class AutonomousLatch:
         retreat[:3, 3] += direction*s.approach_distance_m
         self.stage("WITHDRAW_FROM_LATCH", {"target_flange": retreat.tolist()},
                    lambda: b.move_flange(retreat, allow_latch_contact=True))
-        if s.return_to_observation and s.observation_joints is not None:
+        if s.return_to_observation and self.aligned_observation_pose is not None:
+            self.stage("RETURN_TO_ALIGNED_LATCH_VIEW",
+                       {"target_flange": self.aligned_observation_pose.tolist()},
+                       lambda: b.move_observation_flange(self.aligned_observation_pose))
+        elif s.return_to_observation and s.observation_joints is not None:
             self.stage("RETURN_TO_OBSERVATION_POSE", {"joints": s.observation_joints},
                        lambda: b.move_joints(s.observation_joints))
         try:
@@ -201,8 +270,19 @@ class AutonomousLatch:
             reason = None if verified else "post-push image did not confirm the requested latch angle"
         except PerceptionError as error:
             verified, reason = False, str(error)
+        adjustments_before_review = sum(e["kind"] == "manual_offset" for e in self.events)
         self.stage("REVIEW_POST_PUSH_OBSERVATION", {"visually_verified": verified, "reason": reason},
                    lambda: None)
+        if sum(e["kind"] == "manual_offset" for e in self.events) != adjustments_before_review:
+            # The operator may have moved again while reviewing the final image.
+            # Report only the latest accepted preview, not the pre-jog result.
+            latest = self.last_observation
+            verified = bool(latest is not None and not latest.metric_error
+                            and latest.contact_base_m is not None and latest.angle_rad is not None
+                            and np.radians(s.goal_angle_deg-3) <= latest.angle_rad <= np.radians(95))
+            reason = None if verified else "latest manual-adjustment image did not verify latch rotation"
+            self.events.append(dict(kind="post_adjustment_verification", visually_verified=verified,
+                                    reason=reason))
         return dict(status="observed_latch_rotation_reached" if verified else "push_executed_unverified",
                     reason=reason, events=self.events,
                     scope="MuJoCo latch only; no door-opening command or hardware execution")
@@ -216,6 +296,19 @@ class MuJoCoLatchBackend:
 
     def rgbd(self):
         return self.world.rgbd()
+
+    def move_observation_flange(self, pose):
+        # Camera viewing poses may roll the jaws. Vertical-jaw guarding applies
+        # to latch approach/push, while these noncontact moves retain health checks.
+        self.arm.move_joints(self.arm.solve_flange(pose))
+
+    def validate_manual_offset_pose(self, pose, *, allow_latch_contact=False):
+        try:
+            if allow_latch_contact:
+                self.arm.validate_vertical_orientation(pose[:3, :3])
+            self.arm.solve_flange(pose, position_tolerance_m=.0001, rotation_tolerance_rad=.001)
+        except RuntimeError as error:
+            raise ValueError(str(error)) from error
 
     def validate_contact_setup(self, settings, calibration):
         from .latch_tool_geometry import verify_contact_patch
@@ -261,6 +354,10 @@ def main(argv=None):
     parser.add_argument("--calibration", type=Path)
     parser.add_argument("--settings", type=Path, default=Path("config.latch_motion.example.json"))
     parser.add_argument("--sensor-settings", type=Path, default=Path("config.rgbd.example.json"))
+    parser.add_argument("--machine-alignment", type=Path,
+                        help="closed-door RGB/depth registration profile before latch observation")
+    parser.add_argument("--manual-offsets", type=Path,
+                        help="optional saved manual motion correction from an earlier simulation run")
     parser.add_argument("--isaac-url", default="http://127.0.0.1:8766")
     parser.add_argument("--write-nominal-calibration", type=Path)
     parser.add_argument("--prepare-sim-setup", type=Path,
@@ -310,6 +407,13 @@ def main(argv=None):
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%fZ")
     preview_folder = args.output.parent / ("latch-stages-"+stamp)
     try:
+        alignment = None
+        if args.machine_alignment:
+            from .machine_alignment import MachineAlignment, MachineAlignmentSettings
+            from .model import MachineModel
+
+            alignment = MachineAlignment(MachineModel.from_mjcf(world.scene),
+                         MachineAlignmentSettings(**json.loads(args.machine_alignment.read_text())))
         with ExitStack() as stack:
             if args.viewer:
                 import mujoco.viewer
@@ -334,8 +438,13 @@ def main(argv=None):
             print(f"Open {preview.url} in a separate browser window for RGB/depth and stage plans.",
                   flush=True)
             reviewer = TerminalStageReview(preview, automatic=args.auto)
-            controller = AutonomousLatch(MuJoCoLatchBackend(world, settings.force_limit_n),
-                                          pipeline, settings, reviewer=reviewer)
+            from .manual_offsets import ManualOffsetBackend
+
+            manual_backend = ManualOffsetBackend(MuJoCoLatchBackend(world, settings.force_limit_n),
+                json.loads(args.manual_offsets.read_text()) if args.manual_offsets else None)
+            controller = AutonomousLatch(manual_backend,
+                                          pipeline, settings, reviewer=reviewer, machine_alignment=alignment)
+            controller.manual_offset_file = preview_folder / "manual_offsets.json"
             try:
                 report = controller.run()
                 code = 0 if report["status"] == "observed_latch_rotation_reached" else 2
@@ -344,9 +453,13 @@ def main(argv=None):
             except Exception as error:
                 report, code = dict(status="aborted", reason=str(error), events=controller.events), 2
             report.update(calibration=pipeline.profile_report(), model=str(args.model),
-                          review_audit=reviewer.audit, observation_directory=str(preview_folder))
+                          review_audit=reviewer.audit, observation_directory=str(preview_folder),
+                          manual_offsets=manual_backend.profile(),
+                          manual_offsets_path=str(controller.manual_offset_file))
+            atomic_json(controller.manual_offset_file, manual_backend.profile())
             atomic_json(args.output, report)
             print(f"{report['status']}: {report.get('reason') or args.output}", flush=True)
+            print(f"Manual offsets saved: {controller.manual_offset_file}", flush=True)
             if not args.auto:
                 try:
                     input("Review the last observation/window. ENTER to close the simulation: ")

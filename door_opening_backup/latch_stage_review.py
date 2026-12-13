@@ -16,7 +16,7 @@ from .recordings import save_frame
 PAGE = b'''<!doctype html><meta charset="utf-8"><title>Latch simulation observation</title>
 <style>body{background:#121923;color:#edf2f7;font:16px system-ui;margin:24px}h1{font-size:24px}.images{display:flex;gap:16px;flex-wrap:wrap}.images section{flex:1;min-width:320px}img{width:100%;border:1px solid #536078}pre{white-space:pre-wrap;background:#202c3b;padding:16px}.note{color:#ffd78a}</style>
 <h1 id="title">Waiting for simulation stage</h1><p class="note">Images show the last captured observation, not live video. Review here; press ENTER in the terminal to continue. This page cannot command motion.</p>
-<div class="images"><section><h2>RGB + predicted latch box</h2><img id="rgb"></section><section><h2>Depth + predicted latch box</h2><img id="depth"><p>Depth display 0-3 m; black means no reading. Unclipped metric depth is saved separately.</p></section></div>
+<div class="images"><section><h2>RGB + perception overlays</h2><img id="rgb"></section><section><h2>Depth + perception overlays</h2><img id="depth"><p>Depth display 0-3 m; black means no reading. Unclipped metric depth is saved separately.</p></section></div>
 <pre id="details"></pre><script>let version=-1;async function poll(){try{const r=await fetch('/stage');const s=await r.json();if(s.version!==version){version=s.version;document.getElementById('title').textContent=s.name;document.getElementById('details').textContent=JSON.stringify(s,null,2);for(const id of ['rgb','depth']){document.getElementById(id).hidden=!s.has_image;if(s.has_image)document.getElementById(id).src='/'+id+'.png?v='+version;}}}catch(e){document.getElementById('title').textContent='Preview disconnected: '+e.message}setTimeout(poll,750)}poll();</script>'''
 
 
@@ -90,6 +90,10 @@ class StagePreview:
                 depth_image = cv2.applyColorMap(scaled, cv2.COLORMAP_TURBO)
                 depth_image[~valid] = 0
                 for key, image in (("rgb", rgb), ("depth", depth_image)):
+                    boundary = plan.get("door", {}).get("corners_uv")
+                    if boundary is not None:
+                        cv2.polylines(image, [np.rint(boundary).astype(np.int32)], True,
+                                      (255, 255, 0), 2)
                     if observation:
                         x0, y0, x1, y1 = map(int, observation.image.bbox)
                         cv2.rectangle(image, (x0, y0), (x1, y1), (0, 255, 255), 2)
@@ -111,19 +115,52 @@ class TerminalStageReview:
         self.preview, self.automatic, self.read = preview, automatic, read
         self.audit = []
 
-    def perform(self, name, plan, execute, *, frame=None, observation=None):
+    def perform(self, name, plan, execute, *, frame=None, observation=None, adjust=None):
         version = self.preview.publish(name, plan, frame, observation)
         print(f"\n{name}: {self.preview.url} — review stage {version}", flush=True)
         if not self.automatic:
             while True:
                 try:
-                    answer = self.read("ENTER to execute this stage; q then ENTER to abort: ")
+                    answer = self.read("ENTER to execute; offset x y z rx ry rz (mm/deg) to move; ? help; q abort: "
+                                       if adjust else "ENTER to execute this stage; q then ENTER to abort: ")
                 except EOFError as error:
                     raise RuntimeError("confirmation input closed; simulation aborted") from error
                 if answer == "":
                     break
                 if answer.strip().lower() in ("q", "stop", "abort"):
                     raise RuntimeError("simulation aborted by operator")
-                print("Only a blank ENTER confirms.")
+                if adjust is None:
+                    print("Only a blank ENTER confirms.")
+                    continue
+                if answer.strip().lower() in ("?", "help"):
+                    print("Enter six increments: X Y Z in mm, Rx Ry Rz in degrees; e.g. 5 0 -2 0 0 1.\n"
+                          "Named axes also work: x=5 z=-2 rz=1. All axes are robot-base axes.\n"
+                          "Offsets move immediately, accumulate and correct subsequent targets.\n"
+                          "Rotations act about the flange origin, in fixed-base X then Y then Z order.\n"
+                          "After each move, inspect the refreshed images and adjust again, or press blank ENTER.")
+                    continue
+                from .manual_offsets import parse_offset
+
+                try:
+                    values = parse_offset(answer)
+                    result = adjust(values)
+                except ValueError as error:
+                    print(f"Offset rejected: {error}", flush=True)
+                    continue
+                plan = dict(plan, **result["details"],
+                            image_note="Fresh capture after manual adjustment; planned stage has not executed yet")
+                # The old machine boundary pixels belong to the previous camera
+                # pose. Keep its metric report as history, never overlay those
+                # pixels on a new view after a jog.
+                if "door" in plan:
+                    plan["pre_adjustment_machine_reference"] = plan.pop("door")
+                if "visually_verified" in plan:
+                    plan.update(visually_verified=None,
+                                reason="Manual adjustment: final verification will use the latest capture")
+                version = self.preview.publish(name+" — manual offset applied", plan,
+                                               result["frame"], result["observation"])
+                self.audit.append(dict(kind="manual_offset", stage=version, name=name,
+                                       increment_mm_deg=values, details=result["details"]))
+                print(f"Offset moved. Review stage {version}; adjust again or press ENTER to continue.", flush=True)
         self.audit.append(dict(stage=version, name=name, automatic=self.automatic))
         return execute()

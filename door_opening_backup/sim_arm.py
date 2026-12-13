@@ -35,22 +35,43 @@ class SimArm:
     def stop(self):
         self.world.data.ctrl[self.actuators] = self.world.data.qpos[self.world.qadr]
 
+    def flange_pose_for_joints(self, joints):
+        w = self.world
+        joints = np.asarray(joints, float)
+        limits = w.model.jnt_range[w.arm]
+        if (joints.shape != (6,) or not np.isfinite(joints).all()
+                or np.any(joints < limits[:, 0]) or np.any(joints > limits[:, 1])):
+            raise ValueError("invalid arm joint target")
+        scratch = w.mj.MjData(w.model)
+        scratch.qpos[:] = w.data.qpos
+        scratch.qpos[w.qadr] = joints
+        w.mj.mj_forward(w.model, scratch)
+        return np.linalg.inv(self.base_world()) @ transform(
+            scratch.xmat[self.flange].reshape(3, 3), scratch.xpos[self.flange])
+
+    def validate_vertical_orientation(self, rotation_base):
+        if self.vertical_guard is None:
+            return
+        w = self.world
+        separation, expected_lower = self.vertical_guard
+        base_rot = w.data.xmat[self.base].reshape(3, 3)
+        up = -(base_rot.T @ w.model.opt.gravity)
+        up /= np.linalg.norm(up)
+        current = rotation_base @ np.asarray(separation)
+        signed = float(current @ up)/np.linalg.norm(current)
+        if (abs(signed) < np.cos(np.radians(5))
+                or (expected_lower == "right" and signed >= 0)
+                or (expected_lower == "left" and signed <= 0)):
+            raise RuntimeError("actual finger orientation lost vertical/lower-finger alignment")
+
     def _health(self, allow_latch_contact):
         w, force = self.world, 0.
         if not np.isfinite(w.data.qpos).all() or w.data.warning.number.any():
             raise RuntimeError("MuJoCo dynamics warning/nonfinite state")
         if self.vertical_guard_active and self.vertical_guard is not None:
-            separation, expected_lower = self.vertical_guard
             base_rot = w.data.xmat[self.base].reshape(3, 3)
             flange_rot = w.data.xmat[self.flange].reshape(3, 3)
-            up = -(base_rot.T @ w.model.opt.gravity)
-            up /= np.linalg.norm(up)
-            current = base_rot.T @ flange_rot @ np.asarray(separation)
-            signed = float(current @ up)/np.linalg.norm(current)
-            if (abs(signed) < np.cos(np.radians(5))
-                    or (expected_lower == "right" and signed >= 0)
-                    or (expected_lower == "left" and signed <= 0)):
-                raise RuntimeError("actual finger orientation lost vertical/lower-finger alignment")
+            self.validate_vertical_orientation(base_rot.T @ flange_rot)
         for contact_id, contact in enumerate(w.data.contact):
             a, b = [int(w.model.geom_bodyid[g]) for g in (contact.geom1, contact.geom2)]
             ar, br = a in self.robot_bodies, b in self.robot_bodies
@@ -102,7 +123,7 @@ class SimArm:
             self.stop()
             raise
 
-    def solve_flange(self, target, seed=None):
+    def solve_flange(self, target, seed=None, *, position_tolerance_m=.0005, rotation_tolerance_rad=.01):
         """Use the compiled model's Jacobian, not approximate DH kinematics."""
         w, m = self.world, self.world.model
         target_world = self.base_world() @ checked_transform(target)
@@ -114,8 +135,8 @@ class SimArm:
         for _ in range(300):
             w.mj.mj_forward(m, scratch)
             current = transform(scratch.xmat[self.flange].reshape(3, 3), scratch.xpos[self.flange])
-            if (np.linalg.norm(current[:3, 3]-target_world[:3, 3]) < .0005
-                    and rotation_error(current, target_world) < .01):
+            if (np.linalg.norm(current[:3, 3]-target_world[:3, 3]) < position_tolerance_m
+                    and rotation_error(current, target_world) < rotation_tolerance_rad):
                 return scratch.qpos[w.qadr].copy()
             import cv2
 
@@ -129,6 +150,38 @@ class SimArm:
                 scratch.qpos[w.qadr] + np.clip(update, -.07, .07), limits[:, 0], limits[:, 1],
             )
         raise RuntimeError("no converged IK solution for simulated flange target")
+
+    def move_manual_flange(self, target, *, allow_latch_contact=False):
+        """Settle small operator jogs more finely than ordinary stage movements."""
+        w = self.world
+        joints = self.solve_flange(target, position_tolerance_m=.0001, rotation_tolerance_rad=.001)
+        previous = self.vertical_guard_active
+        self.vertical_guard_active = allow_latch_contact and self.vertical_guard is not None
+        limits = w.model.jnt_range[w.arm]
+        try:
+            if allow_latch_contact:
+                self.move_flange(target, allow_latch_contact=True)
+            else:
+                self.move_joints(joints)
+            # Bounded integral correction compensates residual servo loading.
+            # No simulator state is overwritten; all steps retain contact checks.
+            for _ in range(300):
+                command = w.data.ctrl[self.actuators]+.15*(joints-w.data.qpos[w.qadr])
+                command = np.clip(command, joints-.015, joints+.015)
+                w.data.ctrl[self.actuators] = np.clip(command, limits[:, 0], limits[:, 1])
+                w.step(.01)
+                self._health(allow_latch_contact)
+                actual = self.flange_pose()
+                if (np.linalg.norm(actual[:3, 3]-target[:3, 3]) < .0004
+                        and rotation_error(actual, target) < .002
+                        and np.max(np.abs(w.data.qvel[self.dofs])) < .005):
+                    return
+            raise RuntimeError("manual offset did not settle within 0.4 mm / 0.12 degree tolerance")
+        except BaseException:
+            self.stop()
+            raise
+        finally:
+            self.vertical_guard_active = previous
 
     def move_flange(self, target, *, allow_latch_contact=False):
         initial = self.flange_pose()

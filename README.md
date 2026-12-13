@@ -4,6 +4,13 @@ For the current **latch-only simulation rehearsal** with vertical fingers,
 lower-finger contact, RGB/depth previews and terminal ENTER gates, see
 [LATCH_SIMULATION_REHEARSAL.md](docs/LATCH_SIMULATION_REHEARSAL.md).
 
+For **general machine view → image-based alignment → perpendicular latch view**
+before the push, see [MACHINE_ALIGNMENT.md](docs/MACHINE_ALIGNMENT.md).
+
+At simulation ENTER prompts, you can now jog the tool with millimetre/degree
+offsets, inspect fresh images and repeat before continuing:
+[manual offset controls](docs/MANUAL_LATCH_OFFSETS.md).
+
 ## Shared latch perception and physical simulation runner
 
 The annotation preview, dataset evaluator and new `autonomous_latch` MuJoCo
@@ -31,8 +38,8 @@ robot. Original recordings stay read-only. See the
 
 ## Review unscrewing demonstrations
 
-Mark attached anticlockwise turns, detachment, wrist resets and clear nut views
-without drawing boxes:
+Mark clear nut views and the start/stop of attached anticlockwise turns.
+No drawing or manual cycle numbers are needed:
 
 ```bash
 .venv-physics/bin/python -m door_opening_backup.annotate_unscrewing serve \
