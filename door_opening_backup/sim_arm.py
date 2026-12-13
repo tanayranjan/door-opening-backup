@@ -1,0 +1,120 @@
+"""MuJoCo-only arm servo. Does not expose a hardware execution interface."""
+
+import numpy as np
+
+from .geometry import checked_transform, rotation_error, transform
+from .kinematics import interpolate_pose
+
+
+class SimArm:
+    def __init__(self, world, *, joint_speed=.15, contact_force_limit_n=15.):
+        self.world = world
+        self.joint_speed, self.force_limit = joint_speed, contact_force_limit_n
+        m = world.model
+        self.actuators = [next(i for i in range(m.nu)
+                               if m.actuator_trnid[i, 0] == joint) for joint in world.arm]
+        self.dofs = m.jnt_dofadr[world.arm]
+        self.flange = m.body("arm_wrist_3_link").id
+        self.base = m.body("arm_base").id
+        self.robot_bodies = {i for i in range(m.nbody) if m.body(i).name.startswith("arm_")}
+
+    def base_world(self):
+        w = self.world
+        return transform(w.data.xmat[self.base].reshape(3, 3), w.data.xpos[self.base])
+
+    def flange_pose(self):
+        w = self.world
+        w.mj.mj_forward(w.model, w.data)
+        return np.linalg.inv(self.base_world()) @ transform(
+            w.data.xmat[self.flange].reshape(3, 3), w.data.xpos[self.flange]
+        )
+
+    def stop(self):
+        self.world.data.ctrl[self.actuators] = self.world.data.qpos[self.world.qadr]
+
+    def _health(self, allow_latch_contact):
+        w, force = self.world, 0.
+        if not np.isfinite(w.data.qpos).all() or w.data.warning.number.any():
+            raise RuntimeError("MuJoCo dynamics warning/nonfinite state")
+        for contact_id, contact in enumerate(w.data.contact):
+            a, b = [int(w.model.geom_bodyid[g]) for g in (contact.geom1, contact.geom2)]
+            ar, br = a in self.robot_bodies, b in self.robot_bodies
+            if not (ar or br):
+                continue
+            other = w.model.body(b if ar else a).name
+            permitted = (ar != br and allow_latch_contact and other == "lock_handle")
+            wrench = np.zeros(6)
+            w.mj.mj_contactForce(w.model, w.data, contact_id, wrench)
+            magnitude = float(np.linalg.norm(wrench[:3]))
+            if not permitted and (contact.dist < -.0005 or magnitude > 1.):
+                raise RuntimeError(f"unplanned simulated arm contact: {other}")
+            if permitted:
+                force += magnitude
+        if force > self.force_limit:
+            raise RuntimeError(f"simulated latch force limit exceeded: {force:.2f}N")
+
+    def move_joints(self, target, *, allow_latch_contact=False):
+        w = self.world
+        target = np.asarray(target, float)
+        limits = w.model.jnt_range[w.arm]
+        if (target.shape != (6,) or not np.isfinite(target).all()
+                or np.any(target < limits[:, 0]) or np.any(target > limits[:, 1])):
+            raise ValueError("invalid arm joint target")
+        start = w.data.qpos[w.qadr].copy()
+        count = max(1, int(np.ceil(np.max(np.abs(target-start)) / (self.joint_speed*.01))))
+        try:
+            for fraction in np.linspace(0, 1, count+1)[1:]:
+                w.data.ctrl[self.actuators] = start + fraction * (target-start)
+                w.step(.01)
+                self._health(allow_latch_contact)
+            for _ in range(100):
+                if np.max(np.abs(w.data.qpos[w.qadr]-target)) < .005:
+                    return
+                w.step(.01)
+                self._health(allow_latch_contact)
+            raise RuntimeError("simulated arm did not reach its target")
+        except BaseException:
+            self.stop()
+            raise
+
+    def solve_flange(self, target):
+        """Use the compiled model's Jacobian, not approximate DH kinematics."""
+        w, m = self.world, self.world.model
+        target_world = self.base_world() @ checked_transform(target)
+        scratch = w.mj.MjData(m)
+        scratch.qpos[:] = w.data.qpos
+        limits = m.jnt_range[w.arm]
+        for _ in range(300):
+            w.mj.mj_forward(m, scratch)
+            current = transform(scratch.xmat[self.flange].reshape(3, 3), scratch.xpos[self.flange])
+            if (np.linalg.norm(current[:3, 3]-target_world[:3, 3]) < .0005
+                    and rotation_error(current, target_world) < .01):
+                return scratch.qpos[w.qadr].copy()
+            import cv2
+
+            error = np.r_[target_world[:3, 3]-current[:3, 3],
+                          .2*cv2.Rodrigues(target_world[:3, :3] @ current[:3, :3].T)[0].ravel()]
+            jp, jr = np.zeros((3, m.nv)), np.zeros((3, m.nv))
+            w.mj.mj_jacBody(m, scratch, jp, jr, self.flange)
+            jac = np.vstack((jp[:, self.dofs], .2*jr[:, self.dofs]))
+            update = jac.T @ np.linalg.solve(jac @ jac.T + 1e-5*np.eye(6), error)
+            scratch.qpos[w.qadr] = np.clip(
+                scratch.qpos[w.qadr] + np.clip(update, -.07, .07), limits[:, 0], limits[:, 1],
+            )
+        raise RuntimeError("no converged IK solution for simulated flange target")
+
+    def move_flange(self, target, *, allow_latch_contact=False):
+        initial = self.flange_pose()
+        steps = max(1, int(np.ceil(max(
+            np.linalg.norm(target[:3, 3]-initial[:3, 3])/.002,
+            rotation_error(initial, target)/.02,
+        ))))
+        for fraction in np.linspace(0, 1, steps+1)[1:]:
+            pose = interpolate_pose(initial, target, fraction)
+            self.move_joints(self.solve_flange(pose), allow_latch_contact=allow_latch_contact)
+
+    def close_gripper(self):
+        self.world.data.ctrl[self.world.model.actuator("arm_2fg7_fingers").id] = .035
+        for _ in range(100):
+            self.world.step(.01)
+            self._health(False)

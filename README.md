@@ -1,12 +1,108 @@
 # Supervised model-based backup: release latch and open door
 
+## Shared latch perception and physical simulation runner
+
+The annotation preview, dataset evaluator and new `autonomous_latch` MuJoCo
+runner all use `LatchPerception.observe()`. Detector/model selection is shared;
+camera, contact and bias calibration are separate per-environment JSON profiles.
+See [setup, current limitations and runner commands](docs/SHARED_LATCH_PIPELINE.md).
+The runner is implemented but a successful physical latch release has not yet
+been validated. The older `demo` below remains a separate synthetic CAD rehearsal.
+
+## Review real latch demonstrations
+
+Browse RGB/depth, mark latch/contact points and touch/push/release/door-opening
+events, export a separate labelled dataset, and evaluate a shared image detector
+on a held-out episode:
+
+```bash
+.venv-physics/bin/python -m door_opening_backup.annotate_latch serve \
+  ../team-blue/data/dec9/latch_door_opening_1796819615843304360 \
+  --output output/latch-review
+```
+
+Open `http://127.0.0.1:8770`. The tool does not launch a browser or connect to a
+robot. Original recordings stay read-only. See the
+[annotation and evaluation guide](docs/LATCH_ANNOTATION.md).
+
+## Isaac-rendered gripper RGB-D
+
+The render-only Isaac bridge mirrors compiled MuJoCo geometry and current poses
+into Isaac, then captures RGB and colour-aligned optical-Z depth from a rigid
+gripper camera. It supports configurable mounting/intrinsics, reproducible
+RGB/disparity noise, range masking and depth dropout. See
+[setup, capture commands, calibration and validation](docs/ISAAC_RGBD.md).
+
+An actual Isaac Sim runtime is required in addition to the Isaac Lab source
+checkout. The worker is launched separately by you; the autonomous-code
+integration uses `PhysicsWorld(rgbd_source=IsaacRGBD(...))`.
+
+## Physics backend development status
+
+`demo` remains the synthetic task harness. The new `physics` module loads the
+current measured v2 MuJoCo workcell directly from the sibling `disassembly-env`
+checkout, including its bench, room, replacement gripper fingers, floor stop,
+PCB assembly, harness, socket and tool holder. Scene-relative model/mesh paths
+remain in that checkout, so regenerated v2 assets are picked up on the next run
+without copying them into this project.
+
+From this directory, open the full simulation world:
+
+```bash
+.venv-physics/bin/python -m door_opening_backup.physics --viewer
+.venv-physics/bin/python -m door_opening_backup.physics --viewer --open --view inside --hide-walls
+.venv-physics/bin/python -m door_opening_backup.physics --viewer --view top
+.venv-physics/bin/python -m door_opening_backup.physics --viewer --view gripper
+```
+
+The viewer starts paused for inspection. **O** loads the source open-door pose,
+**C** loads the closed pose, and **R** toggles walls/radiator visibility without
+changing collisions. Left-drag orbits, right-drag pans, and the wheel zooms.
+Close the window to exit. It does not run the door-opening controller.
+
+The source `pcb_release.py` and `wrench_interaction.py` are loaded alongside
+the scene. Every physics substep updates the nut-release, 45-degree tilt and
+vertical-lift gates. **Space** toggles physics. **U** unscrews the nut, **P**
+tilts the PCB to 45 degrees, and **L** lifts it until it detaches; each stage
+pauses automatically. Tilting remains locked until the nut is released, and
+lifting remains locked until the tilt threshold is reached. **O/C** reset the
+release mechanism and socket state as well as the pose.
+
+U/P/L use the source viewer's direct inspection forces, not robot manipulation.
+Add `--wrench-physics` to make U require an aligned, seated socket with a captured
+grasp instead: **G** requests grasp/release near the tool's knurled band, and
+**E** toggles seating assistance. This uses the source socket-contact behavior;
+it does not plan tool pickup or transport from the holder to the nut.
+
+The backend preserves the source scene's recorded arm home, gripper opening,
+free-part poses and equality constraints. Only the door/latch drive actuators
+are removed, leaving those joints passive. The default layout matches the
+source exactly; `--randomize-machine --seed 7` optionally shifts only the
+machine by up to 4 cm in XY, leaving the bench, room, floor stop and loose
+tools fixed. `--scene PATH` overrides the physics scene.
+
+Capture RGB-D from the rigid wrist camera without opening a window:
+
+```bash
+MUJOCO_GL=egl .venv-physics/bin/python -m door_opening_backup.physics \
+  --seed 7 --output output/physics-frame.npz
+```
+
+MuJoCo is installed in the isolated `.venv-physics` environment for development.
+This command captures observations only. It does not execute latch pushing or
+door opening. Wrist mounting values are initial simulation settings, not measured
+hardware calibration. The current controller's CAD-based latch prior has NOT yet
+been replaced with independently measured visual contact geometry. Do not treat the synthetic task's success as
+validation of this physics backend or of perception-only manipulation.
+
 This separate project implements the two requested stages using the existing
 machine geometry, with **marker-free and optional marker-based localization**.
 It reads dimensions,
 joint limits, hinge and latch frames directly from
-[`disassembly-env/scenes/tomra_pfand_machine.xml`](../disassembly-env/scenes/tomra_pfand_machine.xml).
+[`disassembly-env/scenes/tomra_pfand_machine_v2.xml`](../disassembly-env/scenes/tomra_pfand_machine_v2.xml).
 It does not change `disassembly-env`, the Arduino firmware, or `team-blue`.
-Unscrewing and PCB removal are outside this project.
+The world includes unscrewing and PCB-release behavior for inspection; the
+door-opening task controller does not automate those operations.
 
 **Current status:** runnable RGB-D perception, geometric contact trajectories,
 feedback state machine, synthetic integration demo, recorded-frame analysis,
@@ -160,9 +256,11 @@ The metric outline (or identifiable natural landmarks) provides that information
 - Pushing on the door's outside face cannot open it outward. The contact
   target is the **inner face of the free-edge bezel**, extracted from the model.
   The gripper's +z axis points horizontally toward the hinge throughout the swing.
-- “Closed” on the outward-mounted 2FG7 still leaves roughly a 33–35 mm pad gap;
-  it does not make the fingers a solid narrow rod. Example contact offsets
-  come from the simulated finger pad and must be measured on the real tool.
+- The v2 replacement fingers have a nominal physical gap of 0–38 mm. Their
+  legacy actuator command of 0.035–0.073 m is not that physical gap. The
+  synthetic rehearsal still uses its original simplified gripper/contact
+  offsets; these must be re-established for the replacement fingers before
+  using its trajectories for contact.
 - Identical geometric contact points do not guarantee physical sticking.
   Compliance, friction and disturbances can produce slip or loss of contact.
   A force/contact servo and full-arm swept-volume checking remain necessary
@@ -176,16 +274,16 @@ For a fresh checkout, keep the existing simulation project beside this repositor
 workspace/
   door-opening-backup/
   disassembly-env/
-    scenes/tomra_pfand_machine.xml
+    scenes/tomra_pfand_machine_v2.xml
   team-blue/                         # optional: existing hardware client/Arduino monitor
 ```
 
 The simulation source is maintained separately at
 [`svaichu/disassembly-env`](https://github.com/svaichu/disassembly-env).
-Its machine scene is required by the default model loader and the tests; it is
+Its v2 scene and referenced robot/mesh assets are required by the default model loader and tests; the scene is
 not copied into this repository. Hardware inspection/integration additionally
 uses your existing `team-blue` checkout. You can override the scene location
-with the global `--scene /path/to/tomra_pfand_machine.xml` option.
+with the global `--scene /path/to/tomra_pfand_machine_v2.xml` option.
 
 From this directory, in Python 3.10+:
 

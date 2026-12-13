@@ -1,0 +1,12 @@
+{
+  "name": "recorded_dataset",
+  "contact_offset_px": [0, 0],
+  "contact_offset_base_m": [0, 0, 0],
+  "T_flange_camera": null,
+  "finger_contact_flange_m": null,
+  "plane_point_base_m": null,
+  "plane_normal_base": null,
+  "pivot_base_m": null,
+  "opening_axis_base": null,
+  "closed_contact_vector_base_m": null
+}

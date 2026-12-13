@@ -1,0 +1,6 @@
+{
+  "steel": {"base_color": [0.65, 0.66, 0.68], "roughness": 0.3, "metallic": 0.9},
+  "alu": {"base_color": [0.72, 0.74, 0.76], "roughness": 0.4, "metallic": 0.8},
+  "door_paint": {"base_color": [0.12, 0.12, 0.13], "roughness": 0.6, "metallic": 0.1},
+  "chrome_satin": {"base_color": [0.74, 0.76, 0.78], "roughness": 0.25, "metallic": 1.0}
+}

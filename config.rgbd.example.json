@@ -1,0 +1,35 @@
+{
+  "camera": {
+    "width": 640,
+    "height": 480,
+    "fx": 460.0,
+    "fy": 460.0,
+    "cx": 319.5,
+    "cy": 239.5,
+    "parent_body": "arm_2fg7_base",
+    "T_parent_camera": [
+      [1, 0, 0, -0.07],
+      [0, 1, 0, 0.08],
+      [0, 0, 1, 0.10],
+      [0, 0, 0, 1]
+    ],
+    "near_m": 0.05,
+    "far_m": 10.0
+  },
+  "noise": {
+    "enabled": true,
+    "seed": 7,
+    "stereo_baseline_m": 0.095,
+    "disparity_sigma_px": 0.15,
+    "min_depth_m": 0.45,
+    "max_depth_m": 6.0,
+    "depth_scale": 0.001,
+    "dropout_probability": 0.01,
+    "edge_threshold_m": 0.03,
+    "edge_dropout_probability": 0.5,
+    "rgb_sigma": 2.0,
+    "rgb_shot_sigma": 0.2,
+    "exposure_gain": 1.0,
+    "latency_s": 0.0
+  }
+}

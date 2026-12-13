@@ -1,0 +1,14 @@
+{
+  "observation_joints": null,
+  "contact_rotation_base": [
+    [-0.018673937509375068, 0.0, 0.999825626825946],
+    [0.9998256268259459, 0.0, 0.018673937509375068],
+    [0.0, 1.0, 0.0]
+  ],
+  "approach_direction_base": [-0.018673937509375068, 0.9998256268259459, 0.0],
+  "approach_distance_m": 0.03,
+  "angle_step_deg": 2.0,
+  "goal_angle_deg": 80.0,
+  "max_steps": 100,
+  "force_limit_n": 15.0
+}

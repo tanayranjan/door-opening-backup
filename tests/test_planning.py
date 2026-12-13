@@ -6,7 +6,7 @@ from door_opening_backup.planning import ArcPlanner, Settings
 
 
 def test_geometry_and_rotation_sign_are_from_existing_scene(model):
-    assert np.allclose(model.hinge, [0.327, -0.371, 0.302])
+    assert np.allclose(model.hinge, [0.377, -0.371, 0.302])
     assert np.isclose(model.width, 0.742)
     assert np.isclose(model.height, 1.576)
     assert np.isclose(model.latch_pivot[2], 0.938)

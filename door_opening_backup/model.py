@@ -9,7 +9,7 @@ import numpy as np
 from .geometry import rotation, transform
 
 DEFAULT_SCENE = (
-    Path(__file__).resolve().parents[2] / "disassembly-env/scenes/tomra_pfand_machine.xml"
+    Path(__file__).resolve().parents[2] / "disassembly-env/scenes/tomra_pfand_machine_v2.xml"
 )
 
 
