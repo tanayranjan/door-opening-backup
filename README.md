@@ -1,5 +1,9 @@
 # Supervised model-based backup: release latch and open door
 
+For the current **latch-only simulation rehearsal** with vertical fingers,
+lower-finger contact, RGB/depth previews and terminal ENTER gates, see
+[LATCH_SIMULATION_REHEARSAL.md](docs/LATCH_SIMULATION_REHEARSAL.md).
+
 ## Shared latch perception and physical simulation runner
 
 The annotation preview, dataset evaluator and new `autonomous_latch` MuJoCo
@@ -24,6 +28,19 @@ on a held-out episode:
 Open `http://127.0.0.1:8770`. The tool does not launch a browser or connect to a
 robot. Original recordings stay read-only. See the
 [annotation and evaluation guide](docs/LATCH_ANNOTATION.md).
+
+## Review unscrewing demonstrations
+
+Mark attached anticlockwise turns, detachment, wrist resets and clear nut views
+without drawing boxes:
+
+```bash
+.venv-physics/bin/python -m door_opening_backup.annotate_unscrewing serve \
+  ../team-blue/data/11Dec/screw_opening_1797003257572153249
+```
+
+Open `http://127.0.0.1:8773`. Labels autosave separately from the recording.
+See the [unscrewing annotation guide](docs/UNSCREWING_ANNOTATION.md).
 
 ## Isaac-rendered gripper RGB-D
 

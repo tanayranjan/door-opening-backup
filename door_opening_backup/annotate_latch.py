@@ -19,13 +19,18 @@ from .recordings import Recording, load_processed_frame
 
 
 class AnnotationApp:
-    def __init__(self, recording, output, calibration=None):
+    def __init__(self, recording, output, calibration=None, model=None):
         self.recording = Recording(recording)
         self.store = AnnotationStore(self.recording, output)
         self.detector = None
         self.model_revision = None
         self.calibration = calibration or LatchCalibration(name="dataset")
         self.perception = None
+        self.model_path = str(Path(model).resolve()) if model else None
+        if model:
+            self.perception = LatchPerception.load(model)
+            self.perception.calibration = self.calibration
+            self.detector = self.perception.detector
 
     def index(self):
         with self.store.lock:
@@ -34,6 +39,7 @@ class AnnotationApp:
                 revision=self.store.data["revision"], splits=self.store.data["splits"].copy(),
                 events=EVENTS, phases=PHASES, points=POINTS, visibility=VISIBILITY,
                 model_revision=self.model_revision,
+                model_path=self.model_path, model_loaded=self.perception is not None,
                 calibration=self.calibration.name,
                 frames=[dict(key=key, episode=row["episode_index"], frame=row["frame_index"],
                              timestamp=row["timestamp"], annotation=self.store.label(key))
@@ -66,6 +72,7 @@ class AnnotationApp:
             detector.save(path)
             self.detector, self.model_revision = detector, self.store.data["revision"]
             self.perception = LatchPerception(detector, self.calibration)
+            self.model_path = str(path)
         return dict(path=str(path), templates=len(detector.templates), revision=self.model_revision)
 
     def predict(self, key):
@@ -105,7 +112,9 @@ def handler_for(app):
                 url = urlparse(self.path)
                 query = parse_qs(url.query)
                 if url.path == "/":
-                    self.reply(Path(__file__).with_name("annotate_latch.html").read_bytes(),
+                    self.reply(Path(__file__).with_name(
+                        getattr(app, "page_name", "annotate_latch.html")
+                    ).read_bytes(),
                                "text/html; charset=utf-8")
                 elif url.path == "/api/index":
                     self.json(app.index())
@@ -120,6 +129,10 @@ def handler_for(app):
 
         def do_POST(self):
             try:
+                allowed = getattr(app, "allowed_actions", None)
+                if allowed is not None and self.path not in allowed:
+                    self.json({"error": "not found"}, 404)
+                    return
                 # Only this local application's browser origin may mutate labels.
                 origin = self.headers.get("Origin")
                 if origin and urlparse(origin).netloc != self.headers.get("Host"):
@@ -130,7 +143,10 @@ def handler_for(app):
                 if not 0 < size <= 100_000:
                     raise ValueError("invalid request size")
                 payload = json.loads(self.rfile.read(size))
-                if self.path == "/api/save":
+                extra = getattr(app, "extra_actions", {})
+                if self.path in extra:
+                    self.json(extra[self.path](payload))
+                elif self.path == "/api/save":
                     self.json(dict(revision=app.store.save_label(
                         payload["key"], payload["label"], payload["revision"],
                     )))
@@ -167,6 +183,7 @@ def main(argv=None):
     serve.add_argument("--output", type=Path, default=Path("output/latch-review"))
     serve.add_argument("--port", type=int, default=8770)
     serve.add_argument("--calibration", type=Path)
+    serve.add_argument("--model", type=Path, help="load a saved detector for prediction without training")
     train = sub.add_parser("train", help="build image templates from processed training labels")
     train.add_argument("dataset", type=Path)
     train.add_argument("--model", type=Path, required=True)
@@ -183,7 +200,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.command == "serve":
         app = AnnotationApp(args.recording, args.output,
-                            LatchCalibration.load(args.calibration) if args.calibration else None)
+                            LatchCalibration.load(args.calibration) if args.calibration else None,
+                            model=args.model)
         with ThreadingHTTPServer(("127.0.0.1", args.port), handler_for(app)) as server:
             print(f"Open http://127.0.0.1:{server.server_port}", flush=True)
             print(f"Original recording stays read-only. Labels: {app.store.path}", flush=True)

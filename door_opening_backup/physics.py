@@ -40,6 +40,7 @@ class PhysicsWorld:
         self.width, self.height = width, height
         self.renderer = None
         self.rgbd_source = rgbd_source
+        self.step_callback = None
         self.release_mechanism = None
         self.wrench = None
         if mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_NUMERIC, "pcb_release_settings") >= 0:
@@ -130,6 +131,8 @@ class PhysicsWorld:
             finally:
                 self.data.qfrc_applied[:] = applied[0]
                 self.data.xfrc_applied[:] = applied[1]
+        if self.step_callback is not None:
+            self.step_callback()
 
     def rgbd(self):
         if self.rgbd_source is not None:

@@ -99,6 +99,10 @@ class FakeArm:
         return frame()
     def close_gripper(self):
         self.moves.append("close")
+    def set_gripper_gap(self, gap):
+        self.moves.append(("jaw_gap", gap))
+    def validate_contact_setup(self, settings, calibration):
+        return dict(lower_finger=settings.lower_finger, vertical_alignment=1.)
     def flange_pose(self):
         return np.eye(4)
     def move_flange(self, pose, **options):
@@ -120,7 +124,8 @@ class ScriptedPerception:
 
 def settings():
     return LatchRunSettings(contact_rotation_base=np.eye(3).tolist(),
-                            approach_direction_base=[1, 0, 0], goal_angle_deg=6)
+                            approach_direction_base=[1, 0, 0], goal_angle_deg=6,
+                            observation_mode="continuous")
 
 
 def test_controller_uses_observations_and_verifies_after_withdrawal():
@@ -128,7 +133,7 @@ def test_controller_uses_observations_and_verifies_after_withdrawal():
     controller = AutonomousLatch(arm, ScriptedPerception([0, 0, 2, 4, 6, 6]), settings())
     result = controller.run()
     assert result["status"] == "observed_latch_rotation_reached"
-    assert len(result["events"]) == 6
+    assert sum(e["kind"] == "observation" for e in result["events"]) == 6
     assert not arm.stopped
 
 

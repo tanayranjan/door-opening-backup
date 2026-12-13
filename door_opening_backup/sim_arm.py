@@ -17,6 +17,9 @@ class SimArm:
         self.flange = m.body("arm_wrist_3_link").id
         self.base = m.body("arm_base").id
         self.robot_bodies = {i for i in range(m.nbody) if m.body(i).name.startswith("arm_")}
+        self.vertical_guard = None
+        self.vertical_guard_active = False
+        self.intended_latch_finger = None
 
     def base_world(self):
         w = self.world
@@ -36,6 +39,18 @@ class SimArm:
         w, force = self.world, 0.
         if not np.isfinite(w.data.qpos).all() or w.data.warning.number.any():
             raise RuntimeError("MuJoCo dynamics warning/nonfinite state")
+        if self.vertical_guard_active and self.vertical_guard is not None:
+            separation, expected_lower = self.vertical_guard
+            base_rot = w.data.xmat[self.base].reshape(3, 3)
+            flange_rot = w.data.xmat[self.flange].reshape(3, 3)
+            up = -(base_rot.T @ w.model.opt.gravity)
+            up /= np.linalg.norm(up)
+            current = base_rot.T @ flange_rot @ np.asarray(separation)
+            signed = float(current @ up)/np.linalg.norm(current)
+            if (abs(signed) < np.cos(np.radians(5))
+                    or (expected_lower == "right" and signed >= 0)
+                    or (expected_lower == "left" and signed <= 0)):
+                raise RuntimeError("actual finger orientation lost vertical/lower-finger alignment")
         for contact_id, contact in enumerate(w.data.contact):
             a, b = [int(w.model.geom_bodyid[g]) for g in (contact.geom1, contact.geom2)]
             ar, br = a in self.robot_bodies, b in self.robot_bodies
@@ -43,6 +58,16 @@ class SimArm:
                 continue
             other = w.model.body(b if ar else a).name
             permitted = (ar != br and allow_latch_contact and other == "lock_handle")
+            if permitted and self.intended_latch_finger is not None:
+                robot_body = a if ar else b
+                latch_body = b if ar else a
+                # This is simulated contact monitoring, not a visual pose used
+                # by the controller. Reject contact by the upper jaw/housing
+                # or with the latch's lower/cam region.
+                local_contact = (w.data.xmat[latch_body].reshape(3, 3).T
+                                 @ (contact.pos-w.data.xpos[latch_body]))
+                permitted = (w.model.body(robot_body).name == self.intended_latch_finger
+                             and local_contact[2] >= .015)
             wrench = np.zeros(6)
             w.mj.mj_contactForce(w.model, w.data, contact_id, wrench)
             magnitude = float(np.linalg.norm(wrench[:3]))
@@ -77,12 +102,14 @@ class SimArm:
             self.stop()
             raise
 
-    def solve_flange(self, target):
+    def solve_flange(self, target, seed=None):
         """Use the compiled model's Jacobian, not approximate DH kinematics."""
         w, m = self.world, self.world.model
         target_world = self.base_world() @ checked_transform(target)
         scratch = w.mj.MjData(m)
         scratch.qpos[:] = w.data.qpos
+        if seed is not None:
+            scratch.qpos[w.qadr] = np.asarray(seed, float)
         limits = m.jnt_range[w.arm]
         for _ in range(300):
             w.mj.mj_forward(m, scratch)
@@ -109,12 +136,28 @@ class SimArm:
             np.linalg.norm(target[:3, 3]-initial[:3, 3])/.002,
             rotation_error(initial, target)/.02,
         ))))
-        for fraction in np.linspace(0, 1, steps+1)[1:]:
-            pose = interpolate_pose(initial, target, fraction)
-            self.move_joints(self.solve_flange(pose), allow_latch_contact=allow_latch_contact)
+        previous = self.vertical_guard_active
+        self.vertical_guard_active = self.vertical_guard is not None
+        try:
+            for fraction in np.linspace(0, 1, steps+1)[1:]:
+                pose = interpolate_pose(initial, target, fraction)
+                self.move_joints(self.solve_flange(pose), allow_latch_contact=allow_latch_contact)
+        finally:
+            self.vertical_guard_active = previous
 
     def close_gripper(self):
-        self.world.data.ctrl[self.world.model.actuator("arm_2fg7_fingers").id] = .035
+        self.set_gripper_gap(0.)
+
+    def set_gripper_gap(self, gap_mm):
+        if not np.isfinite(gap_mm) or not 0 <= gap_mm <= 38:
+            raise ValueError("v2 simulated physical jaw gap must be in 0..38 mm")
+        # V2's legacy actuator command is not the physical gap itself.
+        self.world.data.ctrl[self.world.model.actuator("arm_2fg7_fingers").id] = .035+gap_mm/1000
         for _ in range(100):
             self.world.step(.01)
             self._health(False)
+        measured = sum(float(self.world.data.joint(f"arm_2fg7_finger_{side}_joint").qpos[0])
+                       for side in ("left", "right"))*1000
+        if abs(measured-gap_mm) > .5:
+            self.stop()
+            raise RuntimeError("simulated gripper did not reach the calibrated jaw gap")

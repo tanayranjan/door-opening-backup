@@ -188,3 +188,42 @@ for(let r=0;r<4;r++){
     result = subprocess.run([node, "-e", script, str(html)], capture_output=True, text=True, timeout=10)
     assert result.returncode == 0, result.stderr
     assert "rotation coordinates passed" in result.stdout
+
+
+def test_sequence_scan_attempts_unlabelled_and_occluded_frames_without_using_labels(recording, tmp_path):
+    from door_opening_backup.latch_perception import LatchPerception
+    from door_opening_backup.scan_latch import scan_recording
+
+    store = AnnotationStore(recording, tmp_path / "labels")
+    occluded = empty_label()
+    occluded.update(reviewed=True, visibility="occluded", phase="touching")
+    store.save_label("000001:000000", occluded, 0)
+    exported = store.export()
+    perception = LatchPerception.from_examples([
+        ("000000:000000", recording.frame("000000:000000"), visible_label(20)),
+    ])
+    output = tmp_path / "scan"
+    summary = scan_recording(recording, perception, output, exported)
+    assert summary["frames"] == 3
+    assert summary["counts"] == {"predicted": 2, "rejected": 1}
+    assert summary["by_visibility_label"]["occluded"] == {"predicted": 1}
+    assert summary["by_visibility_label"]["unlabelled"] == {"predicted": 1, "rejected": 1}
+    rows = [json.loads(line) for line in (output / "predictions.jsonl").read_text().splitlines()]
+    assert all(not row["accuracy_scored"] for row in rows)
+    assert len({row["key"] for row in rows}) == 3
+
+
+def test_viewer_loads_saved_model_without_templates_in_current_annotations(recording, tmp_path):
+    from door_opening_backup.latch_perception import LatchPerception
+
+    model = tmp_path / "model.npz"
+    pipeline = LatchPerception.from_examples([
+        ("000000:000000", recording.frame("000000:000000"), visible_label(20)),
+    ])
+    pipeline.save(model)
+    app = AnnotationApp(recording.path, tmp_path / "review", model=model)
+    assert app.index()["model_loaded"]
+    assert not app.store.data["frames"]
+    before = app.store.path.read_bytes()
+    assert app.predict("000001:000000")["prediction"]["points"]["contact"] == [70., 32.]
+    assert app.store.path.read_bytes() == before

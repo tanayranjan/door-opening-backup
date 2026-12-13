@@ -116,6 +116,26 @@ The same export can be processed from the terminal:
 
 ## Use exactly the same image detector in simulation
 
+For a diagnostic attempt on **every source image**, including unreviewed and
+occluded frames, use the separate sequence scanner:
+
+```bash
+.venv-physics/bin/python -m door_opening_backup.scan_latch \
+  ../team-blue/data/dec9/latch_door_opening_1796819615843304360 \
+  --model output/latch-model.npz \
+  --calibration config.latch_dataset.example.json \
+  --annotations-export output/latch-review/exports/TIMESTAMP \
+  --output output/latch-scan
+```
+
+This calls the same `LatchPerception.observe()` pipeline on every frame. Human
+visibility labels are joined only **afterward**, never used to suppress or aid
+inference. It writes `predictions.jsonl` and `summary.json`. Unlabelled frames
+remain unlabelled: they are not assumed absent or occluded, and receive no
+accuracy score. Weak/ambiguous matches reject, but rejection is not an explicit
+occlusion classification and false positives remain possible. A scan is not an
+independent accuracy benchmark. Training-seed images are not independent tests.
+
 ```python
 from door_opening_backup.latch_perception import LatchPerception
 

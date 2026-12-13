@@ -1,5 +1,11 @@
 # Shared perception, separate calibration, physical latch runner
 
+For the current vertical-jaw, lower-finger setup with RGB/depth windows and
+ENTER-gated stages, use the [latch simulation rehearsal guide](LATCH_SIMULATION_REHEARSAL.md).
+The prepared mode observes before contact and after withdrawal; `continuous`
+remains an optional per-segment observation mode. The details below describe
+the shared architecture and the earlier manual calibration workflow.
+
 ## Code paths
 
 All new latch image consumers use this entry point:
@@ -100,9 +106,10 @@ With the Isaac worker already running, and after setting the above values:
   --output output/autonomous-latch.json
 ```
 
-The runner closes the gripper, observes the latch using the shared pipeline,
+The runner sets the configured jaw opening, observes the latch using the shared pipeline,
 approaches the predicted upper contact, and commands bounded incremental arcs
-with the robot arm. Every segment is checked against a new image observation.
+with the robot arm. In continuous mode each segment gets a new observation;
+precontact-and-after mode uses a bounded path with a final visual check instead.
 It stops on detection loss, invalid metric calibration, unexpected arm contacts,
 excessive simulated contact force, IK/tracking failure or lack of observed
 progress. It never sets door/latch qpos or applies a hidden latch drive.
